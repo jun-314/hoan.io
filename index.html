@@ -605,6 +605,8 @@ details.ref.inner .in,details.ref.inner select{background:var(--card)}
 .chipbtn b{font-family:var(--numf)}
 .u{font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic UI","Yu Gothic",Meiryo,sans-serif;font-size:.6em;font-weight:700;margin-left:4px}
 .nowbox .u{font-size:.85em;margin-left:2px}
+.tag-unit{display:inline-block;margin-left:7px;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:700;background:var(--accent-soft);color:var(--accent-ink);vertical-align:2px}
+.todo.tdo{color:var(--accent-ink)}
 .trsub{display:block;margin-top:3px;font-family:inherit;font-size:12px;font-weight:600;color:var(--mut)}
 .todo-hero .seg button{font-size:13px}
 .todo-total{font-size:13px;color:var(--mut)} .todo-total b{font-size:26px;color:var(--ink)}
@@ -837,7 +839,7 @@ function RC(type, kind) {
 /* =========================================================================
    2. 保存 / 汎用ユーティリティ
    ========================================================================= */
-var KEY = "hoan.sites.v1", THEME_KEY = "hoan.theme", TOOLS_KEY = "hoan.tools.v1", APP_VERSION = "3.2";
+var KEY = "hoan.sites.v1", THEME_KEY = "hoan.theme", TOOLS_KEY = "hoan.tools.v1", APP_VERSION = "3.3";
 var db = { sites: [] };
 /* 計算タブの入力（現場データとは別に保存。消えても記録には影響しない） */
 var tools = { cap: null, pct: { base: "", pct: "200", tol: "10" }, trc: null, sld: null };
@@ -999,7 +1001,7 @@ function newGround(name, kind) {
 function defaultGround() { return GROUND_TEMPLATE.map(function (t) { return newGround(t.name, t.kind); }); }
 function newHv(place, method, side) {
   return { id: uid(), place: place, method: method, side: side, value: "", v10: "", unit: "GΩ",
-           leak: false, danger: false, wrManual: "", note: "" };
+           leak: false, danger: false, wrManual: "", note: "", label: "", pole: "" };
 }
 /* 高圧絶縁の標準3測定（負荷側E → 電源側G → 電源側E の順）。
    電源側で測っているのは機器・母線なので、判定は「母線・機器」の基準を使う */
@@ -1060,6 +1062,8 @@ function migrateSite(s) {
     if (!r.unit) r.unit = "GΩ";
     if (r.wrManual === undefined) r.wrManual = "";
     if (r.leak === undefined) r.leak = false;
+    if (r.label === undefined) r.label = "";
+    if (r.pole === undefined) r.pole = "";
   });
 
   if (!Array.isArray(s.lv)) s.lv = [];
@@ -1164,13 +1168,18 @@ function judgeGround(r) {
   return { s: s, ref: ref, limit: limit, note: note };
 }
 
-var HV_PLACES = [["cable", "ケーブル絶縁体"], ["bus", "母線・機器"], ["sheath", "ケーブルシース"]];
+var HV_PLACES = [["cable", "ケーブル絶縁体"], ["bus", "母線・機器"], ["sheath", "ケーブルシース"], ["vcb", "VCB単体"], ["tr", "変圧器単体"], ["sc", "コンデンサ単体"]];
+/* 機器単体：切り離して1台ずつ測る。判定は「母線・機器」と同じ基準（E方式・5kV/10kV・弱点比） */
+var HV_UNITS = { vcb: "投入して3相一括−大地／開放して極間も測る", tr: "高圧巻線を一括し、低圧巻線と外箱（大地）との間を測る", sc: "端子を一括し、ケース（大地）との間を測る。測った後は十分に放電する" };
+function isUnit(p) { return !!HV_UNITS[p]; }
+var HV_UNIT_SHORT = { vcb: "VCB", tr: "変圧器", sc: "コンデンサ" };
+function hvTitle(r) { return isUnit(r.place) ? HV_UNIT_SHORT[r.place] + (r.label ? " " + r.label : "") : (r.side || "") + " " + r.method + "方式"; }
 function placeLabel(p) { var f = HV_PLACES.filter(function (x) { return x[0] === p; })[0]; return f ? f[1] : p; }
 function hvVal(r, w) { return w === "v10" ? r.v10 : r.value; }
 function hvKvLabel(w) { return w === "v10" ? "10kV" : "5kV"; }
 function toGO(r, w) { var v = num(hvVal(r, w)); if (isNaN(v)) return NaN; return r.unit === "MΩ" ? v / 1000 : v; }
 function toMO(r, w) { var v = num(hvVal(r, w)); if (isNaN(v)) return NaN; return r.unit === "MΩ" ? v : v * 1000; }
-function hvGroupKey(r) { return r.place + "|" + r.method + "|" + r.side; }
+function hvGroupKey(r) { return r.place + "|" + r.method + "|" + r.side + (isUnit(r.place) ? "|" + (r.label || "") : ""); }
 /* 危険ケーブル＝5kVを超える電圧を印加してはならない。10kVを測れないので弱点比は算出不可。
    対象はケーブルのG方式・E方式のみ（測定箇所を変えた場合はフラグを無効扱いにする） */
 function dangerOn(r) { return !!r.danger && r.place === "cable"; }
@@ -1211,8 +1220,14 @@ function judgeHv(s, r, w) {
   return { s: wr < C.busE.weakRatio ? "ok" : "warn", ref: refB, wr: wr };
 }
 function hvOverall(s, r) {
-  if (r.method === "G" || dangerOn(r)) return judgeHv(s, r, "v5").s;
-  return worst(judgeHv(s, r, "v5").s, judgeHv(s, r, "v10").s);
+  var w = (r.method === "G" || dangerOn(r)) ? judgeHv(s, r, "v5").s : worst(judgeHv(s, r, "v5").s, judgeHv(s, r, "v10").s);
+  return r.place === "vcb" ? worst(w, judgePole(r).s) : w;
+}
+/* VCBの極間（開放状態）。単体の絶縁抵抗と同じ基準で見る（弱点比は使わない） */
+function judgePole(r) {
+  var C = CRITERIA.hv.busE, v = num(r.pole), g = isNaN(v) ? NaN : (r.unit === "MΩ" ? v / 1000 : v), ref = C.ok + "GΩ以上=良 / " + C.ng + "GΩ未満=不良";
+  if (isNaN(g)) return { s: "na", ref: ref };
+  return { s: g >= C.ok ? "ok" : (g < C.ng ? "ng" : "warn"), ref: ref };
 }
 function hvSteps(r) { return (r.method === "E" && !dangerOn(r)) ? ["v5", "v10"] : ["v5"]; }
 
@@ -1808,7 +1823,11 @@ function siteStatus(s) { var w = "na"; ["ground", "hv", "relay", "lv", "memo"].f
    ========================================================================= */
 var app = document.getElementById("app");
 var _enter = true;            // 画面・タブを切り替えた直後だけ入場アニメーションを付ける
+var UI_KEY = "hoan.ui", UI_KEEP = ["tool", "sldView", "simMode", "sldFit"];
+function saveUi() { try { var o = {}; UI_KEEP.forEach(function (k) { o[k] = ui[k]; }); localStorage.setItem(UI_KEY, JSON.stringify(o)); } catch (e) {} }
+function loadUi() { try { var o = JSON.parse(localStorage.getItem(UI_KEY) || "{}"); UI_KEEP.forEach(function (k) { if (o[k] !== undefined) ui[k] = o[k]; }); } catch (e) {} }
 function render() {
+  saveUi();
   var html = ui.screen === "home" ? viewHome() : ui.screen === "site" ? viewSite() : ui.screen === "tools" ? viewTools()
     : ui.screen === "ref" ? viewRef() : viewSettings();
   app.className = _enter ? "enter" : "";
@@ -1871,7 +1890,8 @@ function viewHome() {
         '<span class="site-main"><span class="t">' + esc(s.name || "（無題の現場）") + "</span>" +
           '<span class="m"><span class="num">' + esc(s.date || "日付未設定") + '</span><span class="kindchip' + (sk ? " sk" : "") + '">' + esc(testKind(s)) + "</span><span>" + esc(s.voltage || "") + "</span></span>" +
           '<span class="sfoot">' + (st === "ng" ? badge("ng", "不良あり") : st === "warn" ? badge("warn", "要注意") : done ? badge("ok", "入力済") : "") +
-            (todo.length ? '<span class="todo">未入力：' + todo.join("・") + "</span>" : "") + "</span>" +
+            (todo.length ? '<span class="todo">未入力：' + todo.join("・") + "</span>" : "") +
+            (function () { var t = s.todo || {}, k = Object.keys(t).filter(function (x) { return t[x]; }).length; return k ? '<span class="todo tdo">手順 ' + k + "/12</span>" : ""; })() + "</span>" +
         "</span></button>" +
       '<button class="site-del" data-act="delsite" data-id="' + s.id + '" aria-label="この現場を削除">' + ic("trash") + "</button>" +
       "</div>";
@@ -1981,16 +2001,18 @@ function hvLine(r, w) {
 }
 function hvDetail(s, r) {
   var b = function (f) { return 'data-bind="hv:' + r.id + ":" + f + '"'; };
-  var sideHint = r.side === "電源側" ? "電源側は G方式・E方式の<b>両方</b>を測る" : "負荷側は <b>E方式のみ</b>";
+  var sideHint = r.side === "電源側" ? "電源側は G方式・E方式の<b>両方</b>を測る" : "負荷側は <b>E方式のみ</b>", unit = isUnit(r.place);
   return '<div class="field"><label>測定箇所</label><select ' + b("place") + ' data-rr="1">' + selOpts(HV_PLACES, r.place) + "</select></div>" +
-    '<div class="row pair"><div class="field"><label>測定側</label><select ' + b("side") + ' data-rr="1">' + selOpts(["電源側", "負荷側"], r.side) + "</select></div>" +
-    '<div class="field"><label>方式</label><select ' + b("method") + ' data-rr="1">' + selOpts([["G", "G方式"], ["E", "E方式"]], r.method) + "</select></div></div>" +
+    (unit ? '<div class="field"><label>名称（例：動力Tr、No.2 SC）</label><input class="in" ' + b("label") + ' value="' + esc(r.label) + '"></div>' +
+      tip("", "<b>測り方</b>：" + HV_UNITS[r.place] + "。前後の回路から切り離して（PC・DSを開放、リード線を外して）測る。")
+    : '<div class="row pair"><div class="field"><label>測定側</label><select ' + b("side") + ' data-rr="1">' + selOpts(["電源側", "負荷側"], r.side) + "</select></div>" +
+    '<div class="field"><label>方式</label><select ' + b("method") + ' data-rr="1">' + selOpts([["G", "G方式"], ["E", "E方式"]], r.method) + "</select></div></div>") +
     '<div class="field"><label>単位</label><select ' + b("unit") + ' data-rr="1">' + selOpts(["GΩ", "MΩ"], r.unit) + "</select></div>" +
-    '<p class="muted small">' + sideHint + "（3線一括）" + (r.place === "sheath" ? "。シースは250V低圧メガーで測る" : "") + "</p>" +
+    (unit ? "" : '<p class="muted small">' + sideHint + "（3線一括）" + (r.place === "sheath" ? "。シースは250V低圧メガーで測る" : "") + "</p>") +
     (r.place === "cable" ?
       '<label class="check"><input type="checkbox" ' + b("danger") + ' data-rr="1"' + (r.danger ? " checked" : "") + "><span>危険ケーブル（5kVを超える電圧を印加しない）</span></label>" : "") +
     '<label class="check"><input type="checkbox" ' + b("leak") + (r.leak ? " checked" : "") + "><span>リーク音・キック現象あり（→ 不良）</span></label>" +
-    (r.place === "bus" ? '<div class="field"><label>弱点比 手入力（自動算出を上書き）</label><input class="in" inputmode="decimal" ' + b("wrManual") + ' value="' + esc(r.wrManual) + '"></div>' : "") +
+    ((r.place === "bus" || unit) ? '<div class="field"><label>弱点比 手入力（自動算出を上書き）</label><input class="in" inputmode="decimal" ' + b("wrManual") + ' value="' + esc(r.wrManual) + '"></div>' : "") +
     '<div class="field"><label>備考</label><input class="in" ' + b("note") + ' value="' + esc(r.note) + '"></div>' +
     '<div class="jslot" data-jslot="hv:' + r.id + ':full"></div>' +
     '<button class="btn danger wide mt" data-act="del" data-cat="hv" data-id="' + r.id + '">' + ic("trash") + "この測定を削除</button>";
@@ -2004,14 +2026,17 @@ function tabHv(s) {
          '<input class="in" inputmode="decimal" data-bind="hv:' + r.id + ':value" value="' + esc(r.value) + '" aria-label="測定値">' +
          '<span class="c-u">' + esc(r.unit) + "</span>" +
          '<span class="jslot mini" data-jslot="hv:' + r.id + ':v5"></span></div>');
+    if (r.place === "vcb")
+      lines += '<div class="c-line"><span class="lab">極間</span><input class="in" inputmode="decimal" data-bind="hv:' + r.id + ':pole" value="' + esc(r.pole) + '" aria-label="極間の測定値">' +
+        '<span class="c-u">' + esc(r.unit) + '</span><span class="jslot mini" data-jslot="hv:' + r.id + ':pole"></span></div>';
     if (r.method === "E" && r.place !== "sheath")
       lines += '<div class="c-line wr"><span class="lab">弱点比</span><span class="jslot wrinline" data-jslot="hv:' + r.id + ':wr"></span></div>';
     if (dangerOn(r) && has(r.v10))
       lines += '<div class="c-warn">10kV値 ' + esc(r.v10) + esc(r.unit) + " は残していますが、判定・弱点比からは除いています</div>";
     return '<div class="crow col' + (open ? " open" : "") + '">' +
       '<button class="c-head" data-act="expand" data-id="' + r.id + '" aria-expanded="' + open + '">' +
-        '<span class="c-name">' + esc(r.side) + " " + esc(r.method) + "方式" + (dangerOn(r) ? '<span class="tag-danger">危険ケーブル</span>' : "") + "</span>" +
-        '<span class="c-meta">' + esc(placeLabel(r.place)) + "・3線一括" + (r.leak ? "・リーク音あり" : "") + "</span>" +
+        '<span class="c-name">' + esc(hvTitle(r)) + (dangerOn(r) ? '<span class="tag-danger">危険ケーブル</span>' : "") + (isUnit(r.place) ? '<span class="tag-unit">単体</span>' : "") + "</span>" +
+        '<span class="c-meta">' + (isUnit(r.place) ? esc(r.place === "vcb" ? "対地（3相一括）・極間" : "E方式・切り離して測る") : esc(placeLabel(r.place)) + "・3線一括") + (r.leak ? "・リーク音あり" : "") + "</span>" +
       "</button>" +
       '<span class="jslot mini" data-jslot="hv:' + r.id + '"></span>' +
       '<div class="c-lines">' + lines + "</div>" +
@@ -2026,6 +2051,8 @@ function tabHv(s) {
       '<div class="rows">' + (rows || '<div class="none">測定がありません。</div>') + "</div>" +
       '<div class="btnrow row2 mt"><button class="btn" data-act="add" data-cat="hv">' + ic("plus") + "測定を追加</button>" +
       '<button class="btn" data-act="tmpl-hv">標準3測定</button></div>' +
+      '<div class="lbl mt">機器を単体で測る</div><div class="btnrow row3">' +
+        [["vcb", "VCB"], ["tr", "変圧器"], ["sc", "コンデンサ"]].map(function (u) { return '<button class="btn sm" data-act="add-hvu" data-k="' + u[0] + '">' + ic("plus") + u[1] + "</button>"; }).join("") + "</div>" +
     "</div>" +
     (testKind(s) === "竣工試験" ? withstandCard(s) : "");
 }
@@ -2416,6 +2443,7 @@ function slotHtml(s, prev, key, mode) {
       var jw = judgeHv(s, h, sub);
       return badge(jw.s) + (mode === "mini" ? "" : '<span class="ref">基準：' + esc(jw.ref) + "</span>");
     }
+    if (sub === "pole") { var jp = judgePole(h); return badge(jp.s) + (mode === "mini" ? "" : '<span class="ref">極間 基準：' + esc(jp.ref) + "</span>"); }
     if (sub === "wr") {
       var D0 = CRITERIA.hv.weakDisplay, wv = weakRatio(s, h);
       if (dangerOn(h) && !has(h.wrManual)) return '<span class="wrv na">算出不可</span><span class="wrnote">危険ケーブル（5kVのみ）</span>';
@@ -2451,7 +2479,7 @@ function slotHtml(s, prev, key, mode) {
       if (dangerOn(x) && !has(x.wrManual)) { cls = "na"; val = "算出不可"; sb = "危険ケーブル（5kVのみ）"; }
       else if (isNaN(wr)) { cls = "na"; val = "—"; sb = "5kVと10kVを入力"; }
       else { val = fmt(wr, 2); if (wr >= D.ng) { cls = "ng"; sb = D.ng + "以上：弱点あり"; } else if (wr >= D.warn) { cls = "warn"; sb = D.warn + "以上：要観察"; } else sb = "良好"; }
-      return '<div class="wcell ' + cls + '"><div class="wside">' + esc(x.side) + ' <span class="wplace">' + esc(placeLabel(x.place)) + "</span></div>" +
+      return '<div class="wcell ' + cls + '"><div class="wside">' + (isUnit(x.place) ? esc(placeLabel(x.place)) + ' <span class="wplace">' + esc(x.label || "") + "</span>" : esc(x.side) + ' <span class="wplace">' + esc(placeLabel(x.place)) + "</span>") + "</div>" +
         '<div class="wnum num">' + val + (has(x.wrManual) ? '<span class="wtag">手入力</span>' : "") + '</div><div class="wsub">' + esc(sb) + "</div></div>";
     }).join("");
   }
@@ -2559,6 +2587,8 @@ var RELAY_PHOTO_KINDS = ["OCR（51）", "GR（51G）", "DGR（67）・SOG", "UVR
 var PHOTOS = [
   { g: "継電器", k: "OCR（51）", f: "ocr-moc-a3t", t: "三菱 MOC-A3T-R", d: "表示選択・ダイヤル・限時電流・瞬時電流のつまみ。下のレバーを押し上げると限時要素をロックできる。" },
   { g: "継電器", k: "OCR（51）", f: "ocr-moc-a1t", t: "三菱 MOC-A1T-R", d: "限時電流・ダイヤル・瞬時電流のつまみ。" },
+  { g: "継電器", k: "OCR（51）", f: "ocr-moc-2ti", t: "三菱 MOC-2TI-R（誘導形）", d: "円盤が回る誘導形。円盤の動き始めをくぼみなどを目印に見る。動作表示は T＝限時・I＝瞬時。レバーは円盤の奥にあり、円盤を逆に回すとレバーが動くので注意。" },
+  { g: "継電器", k: "OCR（51）", f: "ocr-k2ca-do", t: "オムロン K2CA-DO-R2", d: "限時電流・瞬時電流・限時時間（レバー）の整定つまみと動作ロック。" },
   { g: "継電器", k: "OCR（51）", f: "ocr-k2ca", b: "ocr-k2ca-back", t: "オムロン K2CA-DOS-R2", d: "表：限時タップ・限時ダイヤル・瞬時のつまみと動作時間特性のグラフ。裏：R相・T相の電流端子（C1・C2T2・T1）と a1・a2 接点、内部接続図。" },
   { g: "継電器", k: "GR（51G）", f: "gr-mgr-a3v", t: "三菱 MGR-A3V-R（無方向性）", d: "零相電流 I0 と動作時間。表示選択を「強制動作」にしてテストボタンを長押しすると強制動作する。" },
   { g: "継電器", k: "GR（51G）", f: "gr-agf1", b: "gr-agf1-back", t: "オムロン AGF-1-P5（高圧地絡継電器）", d: "表：電流整定 0.1〜0.6A、試験ボタン・動作表示。定格 AC110V、JIS C 4601。裏：プラグイン形のソケット。" },
@@ -2571,12 +2601,16 @@ var PHOTOS = [
   { g: "継電器", k: "OVGR（64）・RPR", f: "ovgr-rpr-omron", t: "オムロン KP-PRRV-CPC（OVGR＋RPR）", d: "地絡過電圧・逆電力の複合継電器（太陽光の系統連系用）。" },
   { g: "継電器", k: "漏電火災警報器", f: "lfa-omron", t: "オムロン AGD-U2", d: "集合型受信機。回路ごとに公称作動電流（50〜800mA）のつまみと試験・復帰スイッチがある。" },
   { g: "継電器", k: "漏電火災警報器", f: "lfa-kawamura", t: "河村電器 LGR 3R", d: "電灯回路・動力回路の2回路。試験ボタンと作動電流つまみ。" },
+  { g: "継電器", k: "漏電火災警報器", f: "lfa-national", t: "National（ナショナル）", d: "古い形の受信機。試験ボタンで警報と表示が出るか確かめる。" },
+  { g: "継電器", k: "漏電火災警報器", f: "lfa-tateisi", t: "立石電機（現オムロン）", d: "整定目盛 50〜800mA のつまみ、表示灯、試験ボタン。" },
   { g: "高圧機器", f: "zct-mitsubishi", b: "zct-terminal", t: "ZCT（零相変流器）三菱", d: "三相を一括して貫通させ、地絡のときの零相電流を検出する。銘板は ZERO SEQUENCE CT。二次の kt・lt を GR・DGR へつなぐ。" },
   { g: "高圧機器", f: "contri", b: "contri-back", t: "コンデンサトリップ装置 三菱 KF-100C", d: "VCBを引き外す電気をコンデンサに蓄える装置。表に放電ボタン。裏：AC1・AC2（入力）、DC＋・DC−（引外し出力）。電源を切っても充電が残るので、放電してから触る。" },
   { g: "試験器・測定器", f: "tester-ipr-meter", t: "ムサシ IP-R形 マルチリレーテスタ（計器操作部）", d: "電流計・電圧計・カウンタ。CONTACT MODE（TRIP／C.CHECK）と TEST／SET の切替。貼り紙はタップ3.5A・4.5Aの150〜700%早見。" },
   { g: "試験器・測定器", f: "tester-ipr-power", t: "ムサシ IP-R形（電源抵抗部）", d: "電圧調整器、OCR CT RANGE（抵抗レンジ）、補助電源 AC100V／DC24・48・110V、OVR/UVR/DGR.V の切替。" },
   { g: "試験器・測定器", f: "tester-dgr3050", t: "双興 DGR-3050CVK 位相特性試験器", d: "位相計・V-mA計・A計。SOG制御装置・DGRの電流／電圧／位相／時間の試験に使う。" },
   { g: "試験器・測定器", f: "tester-rdf5a", t: "ムサシ RDF-5A GR・DGRリレーテスタ", d: "電圧設定・電流設定・位相設定。INERTIA（慣性）ボタンあり。" },
+  { g: "試験器・測定器", f: "tester-vcbt", t: "双興 VCBT-01K 遮断器タイミングチェッカー", d: "VCBの投入・遮断にかかる時間を測る。遮断器の接点入力・電動動作の信号出力・トリガー入力をつなぎ、結果を印字する。" },
+  { g: "試験器・測定器", f: "tester-ip701g", t: "ムサシ IP-701G 直流耐電圧試験器", d: "最大 DC36kV。ケーブルの直流耐圧試験や直流漏れ電流の測定に使う。μA–mA計、記録計出力（電圧・電流）、ケーブルシールド（G）端子。試験後は抵抗付きの接地棒で放電する。" },
   { g: "試験器・測定器", f: "tester-gcr6n", t: "ムサシ GCR-6N", d: "GR／DGR の自動試験器。動作電流・動作電圧・動作時間・慣性特性・位相特性を選んで START。" },
   { g: "試験器・測定器", f: "megger-kew3442", t: "共立 KEW 3442 絶縁抵抗計", d: "4レンジ（250／125／50／25V）。低圧回路やケーブルシースの測定に使う。" },
   { g: "試験器・測定器", f: "megger-musashi", t: "ムサシ 絶縁抵抗計（アナログ）", d: "低圧メガー。" },
@@ -2674,7 +2708,7 @@ function refSections() {
       "瞬時の時間を測るために整定を一時的に下げたら、<b>測定後に必ず元へ戻す</b>（指差呼称）。",
       "コンデンサトリップ方式は、制御電源を切った状態でVCBがトリップすることも確認する。",
       "誘導形（東芝など）：円盤の動き始めをくぼみなどを目印に見る。動作表示は T＝限時・I＝瞬時。レバーは0.5刻みで、円盤を逆に回すとレバーが動くので注意。"]) +
-    photos(["ocr-moc-a3t", "ocr-moc-a1t", "ocr-k2ca", "ocr-k2ca-back", "tester-ipr-meter", "tester-ipr-power"])]);
+    photos(["ocr-moc-a3t", "ocr-moc-a1t", "ocr-moc-2ti", "ocr-k2ca-do", "ocr-k2ca", "tester-ipr-meter", "tester-ipr-power"])]);
 
   S.push(["ref-gr", "継電器", "GR（51G）・DGR（67）／SOG制御装置",
     tbl(["端子", "役割"], [["P1・P2", "制御電源"], ["kt・lt", "零相電流 I0 入力（試験器の電流出力）"],
@@ -2744,7 +2778,7 @@ function refSections() {
       ["竣工 漏電火災警報器", LF.std + "（試験基準）", "設定値の " + LF.lo + "〜" + LF.hi + "%"]]) +
     "<p>整定800mAなら年次は " + (800 * LN.lo / 100) + "〜" + (800 * LN.hi / 100) + "mA で動作すれば良。実測は" + LF.actualFrom + "mA程度から動作域に入ることが多い。消防の点検要領（総合点検）は公称作動電流値の＋10%・−60%。</p>" +
     ol(["LGRの電源ブレーカを<b>切</b>にする", "補助電源をLGR用ブレーカの2次側から取り、電流出力をつなぐ", "電流を徐々に上げ、警報・表示が出た値を読む（整定の60%程度まで通電して確認）", "子機ごとにボタンテストも記録する"]) +
-    "<p>変圧器の内部点検と<b>3年周期で交互に実施</b>する。</p>" + photos(["lfa-omron", "lfa-kawamura"])]);
+    "<p>変圧器の内部点検と<b>3年周期で交互に実施</b>する。</p>" + photos(["lfa-omron", "lfa-kawamura", "lfa-national", "lfa-tateisi"])]);
 
   S.push(["ref-megger", "測定", "高圧絶縁抵抗（E方式・G方式・弱点比）",
     tbl(["方式", "L", "E", "G", "測っているもの"], [
@@ -2760,6 +2794,8 @@ function refSections() {
       ["ケーブル絶縁体", "E", C.hv.cableE.ok + "GΩ以上", "—"], ["ケーブルシース", "250V", C.hv.sheathE_MO + "MΩ以上", "—"],
       ["母線・機器", "E", C.hv.busE.ok + "GΩ以上／" + C.hv.busE.ng + "GΩ以上で弱点比" + C.hv.busE.weakRatio + "未満", C.hv.busE.ng + "GΩ以上で弱点比" + C.hv.busE.weakRatio + "以上"]]) +
     "<p><b>弱点比</b>は同じ測定点の 5kV値 ÷ 10kV値。電源側・負荷側それぞれで取り、<b>" + C.hv.busE.weakRatio + "以上で要注意</b>。" + C.hv.busE.ng + "GΩ未満は不良。リーク音・キック現象があれば数値によらず不良。</p>" +
+    "<h4>機器を単体で測るとき</h4>" + tbl(["機器", "測り方"], [["VCB", "投入して3相一括−大地。開放して各相の極間（電源側−負荷側）も測る"], ["変圧器", "高圧巻線を一括し、低圧巻線（一括）と外箱を接地して、その間を測る"], ["コンデンサ（SC）", "端子を一括し、ケース（大地）との間を測る。残留電荷が大きいので測定後は十分に放電する"]]) +
+    "<p>全体（E方式）で値が低いとき、PC・DSを開いて機器を切り離し、1台ずつ測ると不良箇所を特定できる。現場の記録は 高圧タブ →「機器を単体で測る」から追加する。</p>" +
     '<div class="warnbox"><b>危険ケーブル</b>には5kVを超える電圧を印加しない。詳細で「危険ケーブル」にチェックすると10kV欄が入力不可になり、弱点比は算出しない。</div>']);
 
   S.push(["ref-lv", "測定", "低圧絶縁・漏えい電流（Igr）",
@@ -2824,7 +2860,7 @@ function refSections() {
     "<h4>判定の目安（6kV級・日本電線工業会の保守点検指針）</h4>" +
     tbl(["項目", "良好", "要注意", "不良"], [["漏れ電流（最終値）", "0.1μA以下", "0.1〜1.0μA", "1.0μA以上"], ["波形", "正常（時間とともに減って安定）", "成極比が1未満／キック現象あり", ""]]) +
     '<div class="src">成極比＝1分値÷最終値。課電電圧の例は第1ステップDC3〜6kV・第2ステップDC10kV。判定は社内基準と記録様式を優先する。</div>' +
-    photos(["dcleak-setup", "mr8880", "mr8880-ports"])]);
+    photos(["dcleak-setup", "mr8880", "tester-ip701g"])]);
 
   S.push(["ref-outage", "手順・安全", "停電・復電の手順",
     "<h4>停電</h4>" + ol([
@@ -3004,6 +3040,7 @@ function criteriaTable() {
     ["接地 補助極・鉄骨", "参考値（判定・進捗の対象外）"],
     ["高圧 母線・機器", C.hv.busE.ok + "GΩ以上＝良／" + C.hv.busE.ng + "GΩ未満＝不良／その間は弱点比" + C.hv.busE.weakRatio + "未満で良"],
     ["高圧 ケーブル", "G方式 " + C.hv.cableG.ok + "GΩ以上／E方式 " + C.hv.cableE.ok + "GΩ以上／シース " + C.hv.sheathE_MO + "MΩ以上"],
+    ["高圧 機器単体（VCB・変圧器・コンデンサ）", "母線・機器と同じ基準（E方式・5kV/10kV・弱点比）。VCBは極間も " + C.hv.busE.ok + "GΩ以上＝良"],
     ["高圧 弱点比の強調", C.hv.weakDisplay.warn + "以上＝注意色／" + C.hv.weakDisplay.ng + "以上＝赤"],
     ["耐圧試験", "7,000V以下は最大使用電圧×" + W.factor + "、超は×" + W.factorOver + "（最低" + W.minOver.toLocaleString() + "V）を" + W.minutes + "分"],
     ["充電電流の計算", "Ic＝2πfCV／計算と実測の差が" + C.cap.diffWarnPct + "%超で注意"],
@@ -3426,13 +3463,16 @@ function megComps(c) {
   if (c.la === "in" || c.la === "recv") L.push({ id: "la", n: "LA", l: "LA（避雷器）", ir: 20000 });
   if (c.vt !== "none") L.push({ id: "vt", n: "VT", l: "VT", ir: 100000 });
   if (c.evt !== "none") L.push({ id: "evt", n: "EVT", l: "EVT（一次の中性点が接地されている）", ir: 0.001 });
-  L.push({ id: "bus", n: "B1", l: "受電遮断器・母線", ir: 200000 });
+  L.push({ id: "vcb", n: "B1", l: c.main === "VCB" ? "受電VCB" : "受電LBS", ir: 200000 });
+  L.push({ id: "bus", n: "B1", l: "母線", ir: 200000 });
   if (c.gen === "hv") L.push({ id: "bus2", n: "B2", l: "非常用母線", ir: 200000 });
   c.feeders.forEach(function (f) { L.push({ id: "f:" + f.id, n: "H" + f.id, l: feederName(f), ir: 100000 }); });
   return L;
 }
 function megMeasure(c, st, mg) {
   var r = { set: {}, comps: [], hints: [] }, at = mg.at === "B1" ? "B1" : "N1";
+  if (String(mg.at).indexOf("u:") === 0) return megUnit(c, st, mg, r);
+  r.node = at;
   var set = sldReach(sldEdges(c), st, at, { GEN: 1, TMP: 1 });
   r.set = set;
   var live = sldLive(c, st);
@@ -3457,6 +3497,28 @@ function megMeasure(c, st, mg) {
     if (c.feeders.some(function (f) { return set["H" + f.id]; })) r.hints.push("PC・LBSを開いて回路ごとに外していく");
   }
   if (set.EVT) r.hints.push("EVTは一次の中性点が接地されているので、つないだままだと0 MΩになる。PFを外して測る");
+  return r;
+}
+/* 機器単体：切り離して1台だけ測る */
+function megUnit(c, st, mg, r) {
+  var id = mg.at.slice(2), live = sldLive(c, st), bad = mg.bad === "rand" ? mg.hidden : mg.bad, comp, f = null;
+  if (id === "vcb") { comp = megComps(c).filter(function (x) { return x.id === "vcb"; })[0]; r.node = "B1"; }
+  else { f = c.feeders.filter(function (x) { return x.id === id; })[0]; comp = f && megComps(c).filter(function (x) { return x.id === "f:" + id; })[0]; r.node = "H" + id; }
+  if (!comp) { r.err = "その機器は構成にありません"; return r; }
+  if (mg.method === "G") { r.err = "機器単体はE方式で測る"; return r; }
+  if (id === "vcb") {
+    if (live[sldPre(c)] || live.B1) { r.err = "VCBの前後が充電されています。停電させ、DS・PCを開いて切り離す（引出形なら引き出す）"; return r; }
+    r.set = {};
+    r.hints.push("投入して3相一括−大地を測ったら、開放して極間（電源側−負荷側）も測る");
+  } else {
+    if (live["H" + id]) { r.err = "この回路が充電されています。停電させてから"; return r; }
+    if (sldClosed(st, "f:" + id)) { r.err = feederName(f) + "が母線とつながっています。" + (f.prot === "VCB" ? "VCB" : f.prot === "LBS" ? "LBS" : "PC") + "を開いて切り離してから測る"; return r; }
+    r.set = {}; r.set["H" + id] = 1;
+    r.hints.push(f.kind === "sc" ? "端子一括−ケース（大地）。測った後は放電棒で十分に放電する" : "高圧巻線一括−低圧巻線・外箱（大地）。低圧側は一括して接地する");
+  }
+  var ir = comp.id === bad ? MEG_BAD : comp.ir;
+  r.comps = [{ l: comp.l + "（単体）", bad: comp.id === bad }];
+  r.R = ir;
   return r;
 }
 function megJudge(mg, R) {
@@ -4048,7 +4110,11 @@ function megHtml(c, st) {
   var mg = ui.meg || (ui.meg = { at: "N1", method: "E", bad: "", hidden: "", res: null, show: false });
   var comps = megComps(c), r = mg.res;
   var opt = function (k, v, l) { return '<button data-act="meg-set" data-k="' + k + '" data-v="' + v + '" aria-pressed="' + (mg[k] === v) + '">' + l + "</button>"; };
-  var out = '<div class="lbl">測る場所</div><div class="seg">' + opt("at", "N1", "引込ケーブル（受電側）") + opt("at", "B1", "母線") + "</div>" +
+  var places = [["N1", "引込ケーブル（受電側）"], ["B1", "母線（全体）"], ["u:vcb", (c.main === "VCB" ? "VCB" : "LBS") + " 単体"]]
+    .concat(c.feeders.map(function (f) { return ["u:" + f.id, feederName(f) + " 単体"]; }));
+  if (!places.some(function (p) { return p[0] === mg.at; })) mg.at = "N1";
+  var chip = function (p) { return '<button class="chipbtn" data-act="meg-set" data-k="at" data-v="' + p[0] + '" aria-pressed="' + (mg.at === p[0]) + '">' + esc(p[1]) + "</button>"; };
+  var out = '<div class="lbl">測る場所</div><div class="chipbar wrapc">' + places.map(chip).join("") + "</div>" +
     '<div class="lbl mt">方式</div><div class="seg">' + opt("method", "E", "E方式") + opt("method", "G", "G方式") + "</div>" +
     '<div class="field mt"><label>不良箇所（練習用）</label><select data-bind="meg:bad" data-rr="1">' +
       selOpts([["", "なし（すべて良好）"], ["rand", "ランダム（どこかを隠す）"]].concat(comps.map(function (x) { return [x.id, x.l]; })), mg.bad) + "</select></div>" +
@@ -4056,12 +4122,14 @@ function megHtml(c, st) {
       '<button class="btn sm" data-act="sld-man" data-k="earth">' + (st.earth ? "短絡接地を外す" : "短絡接地を付ける") + "</button>" +
       '<button class="btn sm" data-act="sld-reset">リセット</button></div>' +
     '<p class="fdnote">図のPF・LAの断路・DS・遮断器・PCをタップして外すと、測る範囲が変わります。</p>' +
-    '<button class="btn primary wide big mt" data-act="meg-run">' + ic("bolt") + "電圧を印加して測る</button>";
+    '<button class="btn ' + (mg.on ? "accent" : "primary") + ' wide big mt" data-act="meg-run">' + ic("bolt") + (mg.on ? "印加中（タップで止める）" : "電圧を印加して測る") + "</button>" +
+    (mg.on ? '<p class="fdnote">印加中は、図で開閉器やPFを操作するたびに測り直します。</p>' : "");
   if (r) {
     if (r.err) out += '<div class="warnbox mt"><b>測定できません</b>：' + esc(r.err) + "</div>";
     if (r.R !== undefined && !r.err) {
       var j = megJudge(mg, r.R);
-      out += '<div class="jslot meter mt"><div class="mcap">' + (mg.method === "G" ? "G方式（ケーブルだけ）" : "E方式（印加範囲の合成）") + "・" + (mg.at === "B1" ? "母線" : "引込ケーブル") + '</div>' +
+      var atName = (places.filter(function (p) { return p[0] === mg.at; })[0] || ["", ""])[1];
+      out += '<div class="jslot meter mt"><div class="mcap">' + (String(mg.at).indexOf("u:") === 0 ? "機器単体（E方式）" : mg.method === "G" ? "G方式（ケーブルだけ）" : "E方式（印加範囲の合成）") + "・" + esc(atName) + '</div>' +
         '<div class="mbig">' + megFmt(r.R) + "</div>" +
         '<div class="mkv"><span>判定</span><b>' + badge(j) + "</b><span>測定に入った機器</span><b>" + r.comps.length + " 個</b></div>" +
         '<div class="mnote">' + r.comps.map(function (x) { return esc(x.l) + (x.bad && mg.bad !== "rand" ? "（不良）" : ""); }).join("・") + "</div></div>";
@@ -4073,7 +4141,8 @@ function megHtml(c, st) {
 }
 function sldHtml() {
   var c = tools.sld, m = simGet(c), st = m.st, live = sldLive(c, st), meg = ui.simMode === "meg";
-  var meas = meg && ui.meg && ui.meg.res ? { set: ui.meg.res.set, R: ui.meg.res.R, err: ui.meg.res.err, at: ui.meg.at === "B1" ? "B1" : "N1", method: ui.meg.method } : null;
+  if (meg && ui.meg && ui.meg.on) ui.meg.res = megMeasure(c, st, ui.meg);   // 印加中は操作のたびに測り直す
+  var meas = meg && ui.meg && ui.meg.res ? { set: ui.meg.res.set, R: ui.meg.res.R, err: ui.meg.res.err, at: ui.meg.res.node || "N1", method: ui.meg.method } : null;
   var warns = sldWarnings(c);
   var view = '<div class="seg sldview"><button data-act="sld-view" data-v="1" aria-pressed="' + (ui.sldView !== "3") + '">単線結線図</button><button data-act="sld-view" data-v="3" aria-pressed="' + (ui.sldView === "3") + '">複線図</button></div>';
   var scen = '<div class="chipbar wrapc">' + SLD_SCEN.map(function (s) {
@@ -4240,7 +4309,8 @@ function siteToText(s) {
         return (r.method === "E" ? hvKvLabel(w) + " " : "") + (blank(v) ? "未測定" : v + (r.unit || "")) + " [" + statusLabel(j.s) + "]";
       });
       var wrv = (r.method === "E" && r.place !== "sheath") ? weakRatio(s, r) : NaN;
-      L.push("・" + placeLabel(r.place) + " " + r.method + "方式 " + r.side + " 3線一括 : " + parts.join(" / ") +
+      if (r.place === "vcb" && !blank(r.pole)) parts.push("極間 " + r.pole + (r.unit || "") + " [" + statusLabel(judgePole(r).s) + "]");
+      L.push("・" + (isUnit(r.place) ? placeLabel(r.place) + (r.label ? "（" + r.label + "）" : "") + " E方式" : placeLabel(r.place) + " " + r.method + "方式 " + r.side + " 3線一括") + " : " + parts.join(" / ") +
         (dangerOn(r) ? " ※危険ケーブル（5kVのみ・弱点比算出不可）" + (has(r.v10) ? "／10kV記録値 " + r.v10 + (r.unit || "") + "（判定除外）" : "") : "") +
         (isNaN(wrv) ? "" : " 弱点比" + fmt(wrv, 2)) + (r.leak ? " ※リーク音・キックあり" : "") + (r.note ? " / " + r.note : ""));
     });
@@ -4577,7 +4647,7 @@ document.addEventListener("click", function (e) {
     tools.sld = normSld(tools.sld); ui.sim = null; if (ui.meg) ui.meg.res = null; saveTools(); render(); return;
   }
   if (act === "meg-set") { ui.meg[b.dataset.k] = b.dataset.v; ui.meg.res = null; render(); return; }
-  if (act === "meg-run") { ui.meg.res = megMeasure(tools.sld, simGet(tools.sld).st, ui.meg); render(); return; }
+  if (act === "meg-run") { ui.meg.on = !ui.meg.on; ui.meg.res = ui.meg.on ? megMeasure(tools.sld, simGet(tools.sld).st, ui.meg) : null; render(); return; }
   if (act === "meg-answer") { ui.meg.show = !ui.meg.show; render(); return; }
   if (act === "sld-fit") { ui.sldFit = !ui.sldFit; render(); return; }
   if (act === "sld-reset") { ui.sim = null; if (ui.meg) ui.meg.res = null; render(); return; }
@@ -4651,6 +4721,11 @@ document.addEventListener("click", function (e) {
     save(); render(); return;
   }
   if (act === "tmpl-ground") { defaultGround().forEach(function (g) { s.ground.push(g); }); save(); render(); return; }
+  if (act === "add-hvu") {
+    var hu = newHv(b.dataset.k, "E", ""); s.hv.push(hu); ui.open[hu.id] = true; save(); render();
+    setTimeout(function () { var el = app.querySelector('[data-bind="hv:' + hu.id + ':label"]'); if (el) el.scrollIntoView({ block: "center", behavior: "smooth" }); }, 60);
+    return;
+  }
   if (act === "tmpl-hv") { defaultHv().forEach(function (h) { s.hv.push(h); }); save(); render(); return; }
   if (act === "add-clamp") { if (!Array.isArray(s.bClamp)) migrateSite(s); s.bClamp.push(newClamp(b.dataset.name || "")); save(); render(); return; }
   if (act === "addrelay") {
@@ -4702,6 +4777,7 @@ if (window.matchMedia) {
    ========================================================================= */
 load();
 loadTools();
+loadUi();
 syncThemeColor();
 render();
 /* localhost では登録しない（開発中に古い画面がキャッシュから出るのを防ぐ） */
